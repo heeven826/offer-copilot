@@ -54,7 +54,7 @@ Windows 用户也可以直接用 `boss.bat <子命令>`（自动调用 .venv）�
 | `jobs [--all-tabs]` | 职位列表（含硬过滤/方向信号/去重标注）。**默认只抓当前标签第 1 页（约池子 1/6），输出 `scope` 字段明示范围**；`--all-tabs` 枚举全部期望标签。同一标签重复执行返回同一批，不会轮换 | 只读 |
 | `detail <job_id> --title 职位名` | 打开详情抓职位描述(JD) | 30-40s 查看间隔 |
 | `eval <job_id> --score N --verdict pass\|reject [--title T] [--company C]` | **精评结果独立落库（必用）**：每次精评完成后无论投不投都记录——打分哨兵/复审闸门的完整数据源（只记 greet 会漏掉被拒样本，哨兵只剩幸存者） | 只读库写入 |
-| `greet <job_id> --msg "…" \| --msg-file f.txt --score N [--title T] [--company C] [--hr 姓名]` | 发送打招呼（Enter 优先+回读校验）；**对决定打招呼的职位必须带 --score**（加权分0-10，允许小数）。`--hr` 缺省从 jobs 落库读取。**只有 verified=true 才算投递成功**；verified=false 时返回错误、不标记已投递（可重新 greet，会自动定位已有会话续发） | 60-70s 间隔(自动等待)、每日上限、去重、≤300字符 |
+| `greet <job_id> --msg "…" \| --msg-file f.txt --score N [--title T] [--company C] [--hr 姓名] [--force]` | 发送打招呼（Enter 优先+回读校验+身份校验+会话去重）；**对决定打招呼的职位必须带 --score**（加权分0-10）。`--hr` 缺省从 jobs 落库读取。**只有 verified=true 才算投递成功**。`--force` 跳过"会话已有我方消息"检查——仅在确认对方没收到过时使用 | 60-70s 间隔(自动等待)、每日上限、去重、≤300字符 |
 | `inbox [--max 5]` | 读取未读会话与消息（只读） | 只读 |
 | `inbox --all` | 全量会话存量视图（面试准备/存量清扫用） | 只读 |
 | `reply <HR姓名> --msg "…" [--brand 公司] [--score N --job-id ID]` | 回复会话（Enter 优先+回读校验）。**未在会话中回读确认即视为失败**，不写成功记录；`--score/--job-id` 用于 greet 失败后走 reply 补救时回传分数 | 60-70s 间隔、≤300字符 |
@@ -171,5 +171,6 @@ Windows 用户也可以直接用 `boss.bat <子命令>`（自动调用 .venv）�
 | `identity_mismatch` | 打开的会话与目标 HR/职位不符，**已拒绝发送**。检查 `--hr` 或重跑 jobs 补全 hr_name |
 | `editor_collapsed` | 窗口最小化导致编辑器 0 高度；让用户还原/最大化 Chrome 窗口后重试 |
 | `locked` | 另一个进程正在操作浏览器（多会话/定时任务并发）。等它结束，不要强杀 |
+| `already_greeted_in_conv` | **会话里已有我方消息**——打过招呼了（即使 DB 状态被回滚/丢失）。这是去重的第二信源；继续沟通请用 `reply`，不要用 `greet --force` 绕过 |
 | `chrome_not_running` | 自动拉起失败（冷启动/受限桌面常见）。让用户手动启动：`chrome --remote-debugging-port=<端口> --user-data-dir=./chrome_profile`，重跑即接管 |
 | Chrome 没反应 | CLI 尝试自动拉起（约30s，非卡死）；失败则按 chrome_not_running 处理 |

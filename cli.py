@@ -547,7 +547,7 @@ def cmd_greet(args):
     job = Job(job_id=args.job_id, title=title, company=company, hr_name=hr)
     if title or company:
         db.save_job(job)            # title/company 落库（archive 检索依赖）
-    res = comm.greet(msg, job=job)         # 内部含详情节奏/风控/拟人操作/发送验证
+    res = comm.greet(msg, job=job, force=getattr(args, "force", False))  # 含身份校验/会话去重/发送验证
 
     # R25-2：**未回读验证 = 失败**——不得记为 greeted（虚假投递历史会污染去重与统计）
     if not res.get("ok") or not res.get("verified"):
@@ -778,6 +778,8 @@ def main():
     g.add_argument("--company", default="")
     g.add_argument("--hr", default="",
                    help="HR 姓名（会话定位用；缺省从 jobs 落库数据读取，R25-4）")
+    g.add_argument("--force", action="store_true",
+                   help="跳过『会话已有我方消息』检查（R32；仅在确认未打过招呼时使用）")
     g.add_argument("--score", type=float, default=None,
                    help="agent 模式传入自己的加权评分（0-10，允许小数）——喂 REQ-10 周漂移与 REQ-05 闸门")
     i = sub.add_parser("inbox", help="读取未读会话与消息（只读）")

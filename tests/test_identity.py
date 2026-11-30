@@ -95,6 +95,45 @@ class TestDetailMatch(unittest.TestCase):
         self.assertFalse(c._detail_matches(J()))   # R29-1：串页必须被识别
 
 
+class TestConversationDedupe(unittest.TestCase):
+    """R32：会话内容作为去重第二信源（DB 被回滚也能拦住重复打招呼）。"""
+
+    class MsgTab:
+        def __init__(self, classes):
+            self.classes = classes
+
+        def eles(self, sel):
+            if "message-item" not in str(sel):
+                return []
+            return [FakeElem("") for _ in self.classes]
+
+    class _Item:
+        def __init__(self, cls):
+            self.cls = cls
+
+        def attr(self, name):
+            return self.cls if name == "class" else None
+
+    def _comm_with(self, classes):
+        class Tab:
+            def eles(self, sel):
+                if "message-item" not in str(sel):
+                    return []
+                return [TestConversationDedupe._Item(c) for c in classes]
+        return Communicator(Tab(), {"rate": {}}, db=None)
+
+    def test_has_our_message_true(self):
+        c = self._comm_with(["message-item", "message-item item-myself"])
+        self.assertTrue(c._has_our_message())
+
+    def test_has_our_message_false(self):
+        c = self._comm_with(["message-item", "message-item item-friend"])
+        self.assertFalse(c._has_our_message())
+
+    def test_empty_conversation(self):
+        self.assertFalse(self._comm_with([])._has_our_message())
+
+
 class TestSendLock(unittest.TestCase):
     def setUp(self):
         self._orig = cli._SEND_LOCK

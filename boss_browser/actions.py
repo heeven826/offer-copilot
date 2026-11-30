@@ -216,7 +216,8 @@ class Communicator:
             return False
         return title[:6] in seen or seen[:6] in title
 
-    def greet(self, greeting_text: str, job=None, detail_open: bool = False) -> dict:
+    def greet(self, greeting_text: str, job=None, detail_open: bool = False,
+              force: bool = False) -> dict:
         """发送打招呼话术。返回 {"ok": bool, "stage": str, "verified": bool, "note": str}。
 
         stage 取值（供调用方/agent 决策）：
@@ -288,6 +289,11 @@ class Communicator:
             if not self.identity_ok(job):
                 return fail("identity_mismatch",
                             "会话身份与目标 HR/职位不符，拒绝发送（防止发错人）")
+            # R32：会话内容第二信源——已有我方消息说明打过招呼了（DB 可能被回滚）
+            if not force and self._has_our_message():
+                return fail("already_greeted_in_conv",
+                            "该会话已有我方消息（疑似已打过招呼，DB 可能被回滚）；"
+                            "如需继续沟通请用 reply；确认无误可加 --force")
 
             # R24/R25：统一发送实现（Enter 优先、按钮兜底、回读校验）
             sr = self.send_and_verify(greeting_text)
@@ -456,6 +462,25 @@ class Communicator:
         if any(c in header for c in checks):
             return True
         logger.warning(f"身份校验失败：会话头与职位/公司不符（{title[:12]}/{company[:12]}）")
+        return False
+
+    def _has_our_message(self, limit: int = 12) -> bool:
+        """当前会话最近 N 条里是否已有我方消息（R32：会话内容=去重的第二信源）。
+
+        DB 状态可能被人工回滚或丢失，**会话里的事实才是最终依据**。
+        语义：greet 只用于首次接触——会话里已有我方消息就说明不该再"打招呼"
+        （继续沟通应该用 reply）。
+        """
+        try:
+            items = self.tab.eles("css:li.message-item")
+        except Exception:
+            return False
+        for it in items[-limit:]:
+            try:
+                if "item-myself" in (it.attr("class") or ""):
+                    return True
+            except Exception:
+                continue
         return False
 
     def _find_conv_by_hr(self, hr: str):
