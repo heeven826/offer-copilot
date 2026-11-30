@@ -188,7 +188,20 @@ def hard_filter(job, cfg: dict, direction_hit: bool = False):
                 if not _relax_allows(f.get("salary_band_relax") or {}, eff, direction_hit):
                     return False, f"薪资超预期（{job.salary} = 折算{eff:.0f}K/月）"
 
-    # 3. 黑名单关键词
+    # 3. 通勤硬筛（用户偏好，默认关闭；无法判断时不硬杀）
+    c = f.get("commute") or {}
+    if c.get("enabled"):
+        spot = job.location or ""
+        minutes = None
+        for name, m in (c.get("spot_minutes") or {}).items():
+            if name and name in spot:
+                minutes = int(m)
+                break
+        max_min = c.get("max_minutes")
+        if minutes is not None and max_min is not None and minutes > int(max_min):
+            return False, f"通勤超限（{spot}≈{minutes}分钟 > {max_min}分钟）"
+
+    # 4. 黑名单关键词
     bl = f.get("blacklist_keywords") or []
     full = " ".join(filter(None, [job.title, job.company, *job.tags, *job.welfare]))
     for kw in bl:

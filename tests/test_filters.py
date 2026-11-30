@@ -88,6 +88,22 @@ class TestHardFilter(unittest.TestCase):
                                 location="北京"), cfg, direction_hit=True)
         self.assertFalse(ok)                     # 未启用 → 维持原上限
 
+    def test_commute_filter(self):
+        """通勤硬筛（用户偏好，默认关闭）。"""
+        cfg = {"filter": {"allowed_cities": ["北京"], "salary_band_k": [30, 60],
+                          "commute": {"enabled": True, "max_minutes": 90,
+                                      "spot_minutes": {"望京": 60, "次渠": 100}}}}
+        ok, _ = hard_filter(Job(salary="40K", location="北京 朝阳区 望京"), cfg)
+        self.assertTrue(ok)
+        ok2, why2 = hard_filter(Job(salary="40K", location="北京 通州区 次渠"), cfg)
+        self.assertFalse(ok2)
+        self.assertIn("通勤", why2)
+
+    def test_commute_off_by_default(self):
+        cfg = {"filter": {"allowed_cities": ["北京"], "salary_band_k": [30, 60]}}
+        ok, _ = hard_filter(Job(salary="40K", location="北京 通州区 次渠"), cfg)
+        self.assertTrue(ok)
+
     def test_blacklist(self):
         cfg = {"filter": dict(BASE_CFG["filter"], blacklist_keywords=["外包"])}
         ok, why = hard_filter(Job(title="外包驻场开发", salary="40K",

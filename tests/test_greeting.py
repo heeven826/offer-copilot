@@ -52,5 +52,30 @@ class TestPersona(unittest.TestCase):
         self.assertEqual(name, "候选人")
 
 
+class TestGreetingStyle(unittest.TestCase):
+    """话术偏好来自用户配置（R34），不写死在 skill 里。"""
+
+    def test_apply_style_truncates(self):
+        from ai.greeting import _apply_style
+        text = "这是第一句。" * 30
+        out = _apply_style(text, {"max_chars": 90, "min_chars": 70,
+                                  "honorific": "auto", "closing": ""})
+        self.assertLessEqual(len(out), 90)
+
+    def test_style_lines_honorific_and_closing(self):
+        from ai.greeting import _style_lines
+        lines = _style_lines({"max_chars": 90, "min_chars": 70,
+                              "honorific": "sir_madam", "closing": "方便聊聊？"})
+        self.assertIn("先生/女士", lines)
+        self.assertIn("方便聊聊", lines)
+        self.assertIn("70~90", lines)
+
+    def test_style_defaults(self):
+        from ai.greeting import _style
+        s = _style({})
+        self.assertEqual((s["min_chars"], s["max_chars"]), (70, 90))
+        self.assertEqual(s["honorific"], "auto")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

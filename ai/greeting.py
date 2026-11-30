@@ -78,10 +78,47 @@ Rules:
     return base
 
 
-def _system_prompt(audience: str, name: str, years: str) -> str:
+def _style(profile: dict) -> dict:
+    """话术偏好（用户配置，缺省用默认值）。"""
+    g = (profile or {}).get("greeting") or {}
+    return {
+        "honorific": g.get("honorific") or "auto",
+        "closing": g.get("closing") or "",
+        "min_chars": int(g.get("min_chars") or 70),
+        "max_chars": int(g.get("max_chars") or 90),
+    }
+
+
+def _apply_style(text: str, style: dict) -> str:
+    """按用户字数偏好收口（超长按句读截断，过短不硬凑）。"""
+    mx = style["max_chars"]
+    if len(text) <= mx:
+        return text
+    cut = max(text.rfind("。", 0, mx), text.rfind("！", 0, mx),
+              text.rfind("？", 0, mx), text.rfind(". ", 0, mx))
+    out = text[:cut + 1] if cut > mx // 2 else text[:mx]
+    logger.debug(f"话术超长按偏好截断: {len(text)} → {len(out)}")
+    return out
+
+
+def _style_lines(style: dict) -> str:
+    lines = [f"- 长度：{style['min_chars']}~{style['max_chars']} 字（含标点），超出会被截断"]
+    h = style["honorific"]
+    if h == "sir_madam":
+        lines.append("- 称呼：以「姓+先生/女士」称呼对方（如「王女士您好」）")
+    elif h == "full_name":
+        lines.append("- 称呼：直接称呼对方姓名")
+    if style["closing"]:
+        lines.append(f"- 结尾：使用「{style['closing']}」或语义相同的短句")
+    return "\n".join(lines)
+
+
+def _system_prompt(audience: str, name: str, years: str, style: dict = None) -> str:
+    style = style or {"honorific": "auto", "closing": "", "min_chars": 70, "max_chars": 90}
     base = f"""你是资深候选人的求职助理，帮 {name}（{years}年经验，完整画像见下方）给招聘方写第一条打招呼消息。
 硬性要求：
-- 70~90字，2~3句话；第一句自报家门（姓名+年限+定位，按画像）；
+{_style_lines(style)}
+- 第一句自报家门（姓名+年限+定位，按画像）；
 - 语气沉稳自信、平级专业人士的开场感；禁用"求""麻烦您""打扰了"等示弱词和学生腔；
 - 结尾用一句自然的推进（如"方便的话想和您约个时间细聊"），不用"期待您的回复"这类被动句式；
 - 成果数字必须来自画像的 highlights，精确引用，不得编造；
@@ -118,10 +155,11 @@ def generate_greeting(job: Job, profile: dict, fallback: str) -> str:
         audience = detect_audience(job)
         english = is_english_text(job.job_desc or "")
         name, years = _persona(profile)
+        style = _style(profile)
         prompt = (_system_prompt_en(audience, name, years) if english
-                  else _system_prompt(audience, name, years))
+                  else _system_prompt(audience, name, years, style))
         text = chat_text(prompt, user, temperature=0.7)
-        text = text.strip().strip('"').strip()
+        text = _apply_style(text.strip().strip('"').strip(), style)
         if text:
             lang = "EN" if english else "CN"
             logger.info(f"AI 话术[{audience}/{lang}]: {text}")

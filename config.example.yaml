@@ -31,6 +31,15 @@ filter:
     enabled: false
     max_k: 100                  # 放宽后的上限（折算月薪）
     when: direction_match       # 仅当标题命中画像方向时生效
+  # 通勤硬筛（用户偏好，默认关闭）：按商圈预估通勤时长，超过上限不投
+  commute:
+    enabled: false
+    origin: "北京站"            # 出发地（仅用于说明，代码只用 spot_minutes）
+    max_minutes: 90             # 通勤上限（分钟）
+    exclude_non_local: true     # 外地岗位不看（与 allowed_cities 配合）
+    spot_minutes:               # 商圈 → 预估分钟（用户可自行增改）
+      "望京": 60
+      "亦庄": 85
   blacklist_keywords: []        # 命中即跳过，如 ["外包", "驻场", "兼职"]
 
 # ================= AI（仅自主模式 run 需要；agent 模式无需）=================
@@ -59,6 +68,12 @@ rate:
   rest_range: [15, 45]          # 长休息时长区间（秒）
   daily_greet_limit: 40         # 每日打招呼上限（保守设置保号，勿调高）
   pause_on_risk: true           # 检测到安全验证时暂停等人工（不自动破解验证）
+
+# ================= 无人值守（用户授权，不是 skill 内置行为）=================
+autonomy:
+  enabled: false                # true=用户已授权：按 batch_size 自动发送，无需逐条确认
+  batch_size: 10                # 单次自动发送上限（仍受 rate.daily_greet_limit 约束）
+  require_summary: true         # 每批结束输出摘要（发了谁、结果、待跟进）
 
 # ================= 健康预警线（REQ-10，cli.py health）=================
 health:
