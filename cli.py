@@ -464,6 +464,48 @@ def cmd_detail(args):
          "link": f"https://www.zhipin.com/job_detail/{args.job_id}.html"})
 
 
+def cmd_init(args):
+    """首次配置脚手架（对话引导的第一步，幂等、不覆盖已有文件）。
+
+    创建缺失的 profile.yaml / config.yaml，输出还缺哪些字段与下一步动作，
+    供 agent 按 SKILL.md 的引导流程逐项询问用户后填好。
+    """
+    import shutil
+    cfg_p, prof_p = ROOT / "config.yaml", ROOT / "profile.yaml"
+    created = []
+    if not cfg_p.exists():
+        shutil.copy(ROOT / "config.example.yaml", cfg_p)
+        created.append("config.yaml")
+    if not prof_p.exists():
+        shutil.copy(ROOT / "profile.example.yaml", prof_p)
+        created.append("profile.yaml")
+
+    cfg = load_cfg()
+    profile = profile_of()
+    basics = profile.get("basics") or {}
+    missing = []
+    if not (basics.get("name") or "").strip():
+        missing.append("profile.basics.name")
+    if not (basics.get("years_of_experience") or 0):
+        missing.append("profile.basics.years_of_experience")
+    if not (profile.get("target_roles") or []):
+        missing.append("profile.target_roles")
+    if not (profile.get("highlights") or []):
+        missing.append("profile.highlights（量化亮点，AI 话术会引用）")
+    if not ((cfg.get("filter") or {}).get("allowed_cities") or []):
+        missing.append("config.filter.allowed_cities")
+    env_ok = bool(os.getenv("AI_API_KEY")) and "填" not in (os.getenv("AI_API_KEY") or "")
+
+    out({
+        "created": created,
+        "missing": missing,
+        "ai_key_ready": env_ok,
+        "hint": "AI key 仅自主模式(run)需要；agent 模式下由你判断、无需 key",
+        "next": ["按 SKILL.md §0.5 逐项询问并填写", "运行 setup 扫码", "运行 doctor 自检",
+                 "运行 jobs 或 search-jobs 看候选（不发消息）"],
+    })
+
+
 def cmd_queries(args):
     """查询词管理（REQ-04）：--list 查看 / --refresh 让 AI 重新生成。"""
     cfg = load_cfg()
@@ -862,6 +904,7 @@ def main():
     a.add_argument("--top", type=int, default=20)
     a.add_argument("--status", default="")
     a.add_argument("--query", default="")
+    sub.add_parser("init", help="首次配置脚手架：创建缺失的配置文件并列出待填项")
     sub.add_parser("setup", help="首次配置：扫码登录+读取期望职位")
     sub.add_parser("star", help="给项目仓库点星（经用户同意后调用）")
     r2 = sub.add_parser("run", help="自主模式（需 .env 的 AI key）")
@@ -893,6 +936,7 @@ def main():
 
     {"doctor": cmd_doctor, "health": cmd_health, "status": cmd_status, "jobs": cmd_jobs,
      "eval": cmd_eval, "search-jobs": cmd_search_jobs, "queries": cmd_queries,
+     "init": cmd_init,
      "detail": cmd_detail, "greet": cmd_greet, "inbox": cmd_inbox,
      "reply": cmd_reply, "resume": cmd_resume, "archive": cmd_archive,
      "setup": cmd_setup, "star": cmd_star, "run": cmd_run}[args.cmd](args)
