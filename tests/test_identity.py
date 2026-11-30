@@ -95,6 +95,14 @@ class TestDetailMatch(unittest.TestCase):
         self.assertFalse(c._detail_matches(J()))   # R29-1：串页必须被识别
 
 
+class JobStub:
+    def __init__(self, hr_name="", title=""):
+        self.hr_name = hr_name
+        self.title = title
+        self.job_id = "stub"
+        self.company = ""
+
+
 class TestConversationDedupe(unittest.TestCase):
     """R32：会话内容作为去重第二信源（DB 被回滚也能拦住重复打招呼）。"""
 
@@ -132,6 +140,19 @@ class TestConversationDedupe(unittest.TestCase):
 
     def test_empty_conversation(self):
         self.assertFalse(self._comm_with([])._has_our_message())
+
+    def test_can_greet_blocks_when_our_message(self):
+        """R36：can_greet 统一闸——当前会话有我方消息即拒绝。"""
+        c = self._comm_with(["message-item item-myself"])
+        ok, why = c.can_greet(JobStub("王女士", "AI 负责人"))
+        self.assertFalse(ok)
+        self.assertIn("已有我方消息", why)
+
+    def test_can_greet_allows_empty(self):
+        c = self._comm_with([])
+        ok, why = c.can_greet(JobStub("王女士", "AI 负责人"))
+        self.assertTrue(ok)
+        self.assertEqual(why, "")
 
 
 class TestSendLock(unittest.TestCase):

@@ -186,6 +186,6 @@ Windows 用户也可以直接用 `boss.bat <子命令>`（自动调用 .venv）�
 | `identity_mismatch` | 打开的会话与目标 HR/职位不符，**已拒绝发送**。检查 `--hr` 或重跑 jobs 补全 hr_name |
 | `editor_collapsed` | 窗口最小化导致编辑器 0 高度；让用户还原/最大化 Chrome 窗口后重试 |
 | `locked` | 另一个进程正在操作浏览器（多会话/定时任务并发）。等它结束，不要强杀 |
-| `already_greeted_in_conv` | **会话里已有我方消息**——打过招呼了（即使 DB 状态被回滚/丢失）。这是去重的第二信源；继续沟通请用 `reply`，不要用 `greet --force` 绕过 |
+| `already_greeted_in_conv` | **历史聊天里已有我方消息**——查当前会话全部已加载消息（必要时上滚补历史）+ 同 HR 的其它会话；即使 DB 状态被回滚/丢失也能拦住。继续沟通请用 `reply`，不要用 `greet --force` 绕过 |
 | `chrome_not_running` | 自动拉起失败（冷启动/受限桌面常见）。让用户手动启动：`chrome --remote-debugging-port=<端口> --user-data-dir=./chrome_profile`，重跑即接管 |
 | Chrome 没反应 | CLI 尝试自动拉起（约30s，非卡死）；失败则按 chrome_not_running 处理 |

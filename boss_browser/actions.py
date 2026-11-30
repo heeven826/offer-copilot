@@ -366,11 +366,12 @@ class Communicator:
             if not self.identity_ok(job):
                 return fail("identity_mismatch",
                             "会话身份与目标 HR/职位不符，拒绝发送（防止发错人）")
-            # R32：会话内容第二信源——已有我方消息说明打过招呼了（DB 可能被回滚）
-            if not force and self._has_our_message():
-                return fail("already_greeted_in_conv",
-                            "该会话已有我方消息（疑似已打过招呼，DB 可能被回滚）；"
-                            "如需继续沟通请用 reply；确认无误可加 --force")
+            # R32/R36：会话内容第二信源——当前会话与同 HR 其它会话都要查
+            if not force:
+                ok_greet, why = self.can_greet(job)
+                if not ok_greet:
+                    return fail("already_greeted_in_conv",
+                                f"{why}；如需继续沟通请用 reply；确认无误可加 --force")
 
             # R24/R25：统一发送实现（Enter 优先、按钮兜底、回读校验）
             sr = self.send_and_verify(greeting_text)
@@ -541,24 +542,97 @@ class Communicator:
         logger.warning(f"身份校验失败：会话头与职位/公司不符（{title[:12]}/{company[:12]}）")
         return False
 
-    def _has_our_message(self, limit: int = 12) -> bool:
-        """当前会话最近 N 条里是否已有我方消息（R32：会话内容=去重的第二信源）。
-
-        DB 状态可能被人工回滚或丢失，**会话里的事实才是最终依据**。
-        语义：greet 只用于首次接触——会话里已有我方消息就说明不该再"打招呼"
-        （继续沟通应该用 reply）。
-        """
+    def _scan_our(self) -> bool:
         try:
             items = self.tab.eles("css:li.message-item")
         except Exception:
             return False
-        for it in items[-limit:]:
+        for it in items:
             try:
                 if "item-myself" in (it.attr("class") or ""):
                     return True
             except Exception:
                 continue
         return False
+
+    def _has_our_message(self, max_scrolls: int = 4) -> bool:
+        """当前会话**全部**已加载消息里是否已有我方消息（R36：不再只看最近 12 条）。
+
+        会话很长时向上滚动补历史（最多 max_scrolls 轮），确保旧招呼不会滑出视野。
+        """
+        rec = None
+        try:
+            rec = self.tab.ele("css:div.chat-record", timeout=2)
+        except Exception:
+            pass
+        for _ in range(max_scrolls + 1):
+            if self._scan_our():
+                return True
+            if rec is None:
+                break
+            try:
+                top = rec.run_js("return this.scrollTop")
+                if not top:
+                    break
+                rec.run_js("this.scrollTop = Math.max(0, this.scrollTop - 600)")
+                sleep_range(0.6, 1.2)
+            except Exception:
+                break
+        return False
+
+    def _same_hr_items(self, hr: str) -> list:
+        out = []
+        try:
+            items = self.tab.eles(SELECTORS["conv_item"])
+        except Exception:
+            return out
+        for it in items:
+            try:
+                nm = it.ele(SELECTORS["conv_name"], timeout=0.3)
+                if nm and (nm.text or "").strip() == hr:
+                    out.append(it)
+            except Exception:
+                continue
+        return out
+
+    def _other_conversation_has_our_message(self, job) -> bool:
+        """同一 HR 的**其它会话**里是否已有我方消息（R36：同人多岗位场景）。
+
+        只在当前会话为空时调用；扫描后恢复目标会话。
+        """
+        hr = self._norm(getattr(job, "hr_name", "") or "")
+        if not hr:
+            return False
+        items = self._same_hr_items(hr)
+        if len(items) <= 1:
+            return False
+        title_key = self._norm(getattr(job, "title", "") or "")[:6]
+        try:
+            for it in items:
+                inner = it.ele("css:div.friend-content", timeout=0.3) or it
+                try:
+                    inner.click(by_js=True)
+                except Exception:
+                    self._jitter_click(inner, (-60, 60), (-5, 5))
+                sleep_range(1.8, 3.0, "查看同 HR 其它会话")
+                header = self._norm(self._conv_header_text())
+                if title_key and title_key in header:
+                    continue                       # 当前目标会话，跳过
+                if self._has_our_message(max_scrolls=1):
+                    logger.info(f"同 HR 的其它会话已有我方消息: {hr}")
+                    return True
+        finally:
+            # 恢复目标会话，避免后续发到刚点开的窗口
+            self.ensure_conversation_open(job, timeout=12)
+        return False
+
+    def can_greet(self, job) -> tuple:
+        """能否对该职位打招呼 → (ok, reason)。R32/R36 的统一去重闸。"""
+        if self._has_our_message():
+            return False, "当前会话已有我方消息（疑似打过招呼）"
+        if self._other_conversation_has_our_message(job):
+            return False, "该 HR 的其它会话已有我方消息（疑似打过招呼）"
+        return True, ""
 
     def _find_conv_by_hr(self, hr: str):
         """在会话列表按 HR 姓名精确定位可点击元素（找不到返回 None，绝不猜人）。"""
