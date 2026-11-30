@@ -5,7 +5,6 @@
 支持按命中率周迭代（cli.py queries --refresh 重新生成）。
 """
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 
@@ -50,13 +49,7 @@ def generate_queries(profile: dict, existing: list = None) -> list:
     try:
         res = chat_json(SYSTEM_PROMPT, user, temperature=0.5)
         qs = [str(q).strip() for q in (res.get("queries") or []) if str(q).strip()]
-        # 去重保序，限制数量
-        seen, out = set(), []
-        for q in qs:
-            if q not in seen:
-                seen.add(q)
-                out.append(q)
-        return out[:15]
+        return list(dict.fromkeys(qs))[:15]      # 去重保序（与 filters 的惯用法一致）
     except Exception as e:
         logger.warning(f"AI 生成查询词失败: {e}")
         return existing or []

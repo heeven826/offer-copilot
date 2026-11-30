@@ -31,7 +31,7 @@ from boss_browser.expect_page import ExpectNavigator
 from boss_browser.extractor import Extractor
 from boss_browser.human import sleep_range
 from boss_browser.risk import RiskControlError
-from filters import hard_filter
+from filters import hard_filter, direction_signal, direction_match
 from safety import DailyCap, RateLimiter
 from storage.db import Database
 from storage.models import Application, Job
@@ -78,15 +78,16 @@ def process_job(job: Job, ctx: dict) -> str:
     if not job.job_id:
         job.job_id = "raw::" + (job.title or job.raw_text[:60])
 
-    # 全量沉淀：所有职位进档案库（简历优化/面试备用）
-    ctx["db"].save_job(job)
+    # 已处理过的职位先查重（避免无谓写库），未处理的全量沉淀进档案库
     if ctx["db"].is_done(job.job_id):
         logger.debug("已有终态（跳过/已打招呼），不再处理")
         return "seen"
+    ctx["db"].save_job(job)
 
     # 硬规则前置（城市/薪资下限/黑名单 —— 零成本、确定性拦截）
-    ok, why = hard_filter(job, ctx["cfg"],
-                          roles=(ctx.get("profile") or {}).get("target_roles"))
+    roles = (ctx.get("profile") or {}).get("target_roles") or []
+    hit = bool(direction_match(direction_signal(job.title), roles)) if roles else False
+    ok, why = hard_filter(job, ctx["cfg"], direction_hit=hit)
     if not ok:
         logger.info(f"硬规则拦截: {why}")
         ctx["db"].mark_job(job.job_id, "skipped")
@@ -132,22 +133,15 @@ def process_job(job: Job, ctx: dict) -> str:
     if not ctx["cap"].allow():
         raise StopRun("达到每日上限")
 
-    # ---- 抓 JD：有 securityId 走接口（毫秒级、无串页），否则回退页面 ----
-    used_api = False
-    jd = ""
-    if getattr(job, "security_id", ""):
-        jd = ctx["comm"].fetch_detail_api(job.security_id)
-        used_api = bool(jd)
+    # ---- 抓 JD（统一入口：API 优先，失败回退页面）----
+    jd, _via = ctx["comm"].fetch_jd(job)
     if not jd:
-        jd = ctx["comm"].open_detail(job)
-        if jd is False:
-            ctx["db"].mark_job(job.job_id, "failed")
-            ctx["db"].record(Application(job.job_id, job.title, job.company, status="failed",
-                                         score=jr.score, reason="未找到职位卡片"))
-            return "failed"
-    if jd:
-        job.job_desc = jd
-        ctx["db"].update_job_desc(job)
+        ctx["db"].mark_job(job.job_id, "failed")
+        ctx["db"].record(Application(job.job_id, job.title, job.company, status="failed",
+                                     score=jr.score, reason="JD 抓取失败"))
+        return "failed"
+    job.job_desc = jd
+    ctx["db"].update_job_desc(job)
 
     # ---- 阶段2：JD 精评（最终决定）----
     try:
@@ -168,8 +162,8 @@ def process_job(job: Job, ctx: dict) -> str:
     # ---- 生成话术（JD 英文 → 英文话术）并发送 ----
     greeting = generate_greeting(job, ctx["profile"], fallback)
 
-    # 用接口取过 JD 时页面未打开 → detail_open=False 让 greet 自己打开详情页
-    res = ctx["comm"].greet(greeting, job=job, detail_open=not used_api)
+    # greet 自行打开详情页（接口取 JD 不会把页面留在该职位上，不能假设已打开）
+    res = ctx["comm"].greet(greeting, job=job, detail_open=False)
     if not res.get("ok") or not res.get("verified"):   # R25-2：未验证=失败，不落 greeted
         ctx["db"].mark_job(job.job_id, "failed")
         ctx["db"].record(Application(job.job_id, job.title, job.company, status="failed",
@@ -305,14 +299,9 @@ def run_auto_source_mode(ctx: dict):
         return
     pages = int(s.get("pages_per_query", 1))
     nav = SearchNavigator(ctx["tab"], cfg)
-    try:
-        for q in queries:
-            raws = nav.collect(q, pages=pages)
-            for raw in raws:
-                process_job(ctx["extractor"].parse_api_job(raw), ctx)
-            sleep_range(*s.get("query_interval", [90, 180]), "查询间隔")
-    finally:
-        nav.close()
+    for q, raws in nav.collect_many(queries, pages=pages):
+        for raw in raws:
+            process_job(ctx["extractor"].parse_api_job(raw), ctx)
 
 
 def run_keyword_mode(ctx: dict):

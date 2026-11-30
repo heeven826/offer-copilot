@@ -141,10 +141,25 @@ def effective_monthly(lo: float, months: int) -> float:
     return lo * months / 12.0
 
 
-def hard_filter(job, cfg: dict, roles: list = None):
+def _relax_allows(relax: dict, eff: float, direction_hit: bool) -> bool:
+    """薪资上限放宽判定（用户配置，默认关闭）。
+
+    enabled + 未超 max_k + （when 非 direction_match 或标题方向命中）。
+    """
+    if not relax.get("enabled"):
+        return False
+    max_k = relax.get("max_k")
+    if max_k is not None and eff > max_k:
+        return False
+    when = relax.get("when") or "direction_match"
+    return direction_hit if when == "direction_match" else True
+
+
+def hard_filter(job, cfg: dict, direction_hit: bool = False):
     """返回 (是否通过, 拒绝原因)。通过=True 继续后续 AI 评估。
 
-    roles: 画像目标方向（用于 salary_band_relax 的"方向匹配"判定）。
+    direction_hit: 调用方已算好的"标题方向是否命中画像"事实——过滤器本身
+    不依赖画像语义（分层：事实在上层计算，规则在此处应用）。
     """
     f = cfg.get("filter", {})
     text = " ".join(filter(None, [job.title, *job.tags]))
@@ -170,19 +185,7 @@ def hard_filter(job, cfg: dict, roles: list = None):
             if eff < band[0]:
                 return False, f"薪资低于下限（{job.salary} = 折算{eff:.0f}K/月）"
             if band[1] is not None and eff > band[1]:
-                # 用户可选的放宽规则：方向匹配的岗位允许到更高上限（不写死，默认关闭）
-                relax = f.get("salary_band_relax") or {}
-                relaxed = False
-                if relax.get("enabled"):
-                    max_k = relax.get("max_k")
-                    if max_k is None or eff <= max_k:
-                        if (relax.get("when") or "direction_match") == "direction_match":
-                            sig = direction_signal(job.title or "")
-                            hit = direction_match(sig, roles) if roles else sig
-                            relaxed = bool(hit)
-                        else:
-                            relaxed = True
-                if not relaxed:
+                if not _relax_allows(f.get("salary_band_relax") or {}, eff, direction_hit):
                     return False, f"薪资超预期（{job.salary} = 折算{eff:.0f}K/月）"
 
     # 3. 黑名单关键词

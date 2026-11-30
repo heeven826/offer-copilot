@@ -368,36 +368,25 @@ def cmd_status(args):
 
 
 def build_jobs_payload(raws: list, roles: list, cfg: dict, db) -> list:
-    """原始职位数据 → CLI 输出载荷（纯逻辑，便于冒烟测试——R26-1 回归）。"""
+    """原始职位数据 → CLI 输出载荷（纯逻辑，便于冒烟测试——R26-1 回归）。
+
+    raw → Job 的映射统一走 Extractor.parse_api_job（单一来源，R26/R33 教训）。
+    """
+    from boss_browser.extractor import Extractor
+    extractor = Extractor(ROOT)
     data = []
     for raw in raws:      # R26-1：曾误写为 jobs（NameError，jobs 命令整条不可用）
-        lo, months = parse_salary(raw.get("salaryDesc") or "")
+        j = extractor.parse_api_job(raw)
+        lo, months = parse_salary(j.salary)
         eff = effective_monthly(lo, months) if lo else None
-        j = Job(job_id=raw.get("encryptJobId", ""), title=raw.get("jobName", ""),
-                salary=raw.get("salaryDesc", ""), company=raw.get("brandName", ""),
-                company_info=" · ".join(filter(None, [
-                    raw.get("brandScaleName"), raw.get("brandStageName"),
-                    raw.get("brandIndustry")])),
-                hr_name=raw.get("bossName", ""), hr_title=raw.get("bossTitle", ""),
-                security_id=raw.get("securityId", ""),
-                source_query=raw.get("_source_query", ""),
-                tags=raw.get("skills") or [], welfare=raw.get("welfareList") or [],
-                location=" ".join(filter(None, [
-                    raw.get("cityName"), raw.get("areaDistrict"),
-                    raw.get("businessDistrict")])),
-                experience=raw.get("jobExperience", ""),
-                education=raw.get("jobDegree", ""),
-                link=f"https://www.zhipin.com/job_detail/{raw.get('encryptJobId','')}.html")
-        db.save_job(j)          # 全量落库（archive/去重依赖；status 默认 seen，不覆盖已有终态）
-        ok, why = hard_filter(j, cfg, roles=roles)
-        # R9-1：标题与平台标签拆两路——标签普遍偏乐观（Java岗也带AI标签），
-        # direction_match 只认标题命中，标签仅作辅助信号
-        sig_title = direction_signal(raw.get("jobName", ""))
+        # 方向事实只算一次：过滤器与输出共用（分层：事实在此，规则在 filters）
+        sig_title = direction_signal(j.title)
         sig_tags = direction_signal(" ".join(filter(None, [
             " ".join(raw.get("skills") or []),
             " ".join(raw.get("jobLabels") or [])])))
         dmatch = direction_match(sig_title, roles) if roles else None
-        # roles 为空时输出 null（无法判断）而非 []（无交集）——四态语义，R11-2
+        db.save_job(j)          # 全量落库（archive/去重依赖；status 默认 seen，不覆盖已有终态）
+        ok, why = hard_filter(j, cfg, direction_hit=bool(dmatch))
         data.append({
             "job_id": raw.get("encryptJobId", ""),
             "title": raw.get("jobName", ""),
@@ -408,23 +397,19 @@ def build_jobs_payload(raws: list, roles: list, cfg: dict, db) -> list:
             "direction_keywords_tags": sig_tags,      # 平台标签命中（辅助，偏乐观）
             "direction_match": dmatch,   # 标题关键词与画像的交集（R8-2 三态判断的正向依据）
             "no_direction_signal": not (sig_title or sig_tags),
-            "company": raw.get("brandName", ""),
-            "company_info": " · ".join(filter(None, [
-                raw.get("brandScaleName"), raw.get("brandStageName"),
-                raw.get("brandIndustry")])),
-            "hr": f"{raw.get('bossName','')}（{raw.get('bossTitle','')}）",
-            "location": " ".join(filter(None, [
-                raw.get("cityName"), raw.get("areaDistrict"),
-                raw.get("businessDistrict")])),
-            "experience": raw.get("jobExperience", ""),
-            "education": raw.get("jobDegree", ""),
-            "tags": raw.get("skills") or [],
-            "welfare": raw.get("welfareList") or [],
-            "link": f"https://www.zhipin.com/job_detail/{raw.get('encryptJobId','')}.html",
+            "company": j.company,
+            "company_info": j.company_info,
+            "hr": f"{j.hr_name}（{j.hr_title}）",
+            "location": j.location,
+            "experience": j.experience,
+            "education": j.education,
+            "tags": j.tags,
+            "welfare": j.welfare,
+            "link": j.link,
             "filter_ok": ok,
             "filter_reason": why,
-            "processed": db.is_done(raw.get("encryptJobId", "")),
-    })
+            "processed": db.is_done(j.job_id),
+        })
     return data
 
 
@@ -467,14 +452,9 @@ def cmd_detail(args):
               title=args.title or stored.get("title") or "",
               company=args.company or stored.get("company") or "",
               security_id=stored.get("security_id") or "")
-    via = "api"
-    jd = comm.fetch_detail_api(job.security_id) if job.security_id else ""
-    if not jd:
-        # 无 securityId（存量职位）或接口失败 → 回退页面抓取
-        via = "page"
-        jd = comm.open_detail(job)      # 内部自带 30-40s 跨进程节奏
-        if jd is False:
-            out(error="job_id_invalid")
+    jd, via = comm.fetch_jd(job)      # API 优先，失败回退页面（唯一入口）
+    if not jd and not stored.get("title") and not args.title:
+        out(error="job_id_invalid")
     db.save_job(job)
     if jd:                          # JD 回写档案库（沉淀）
         job.job_desc = jd
@@ -516,25 +496,16 @@ def cmd_search_jobs(args):
     limit = args.limit or s_cfg.get("daily_query_limit", 10)
     pages = args.pages or s_cfg.get("pages_per_query", 1)
 
-    if args.query:
-        queries = args.query
-    else:
-        queries = load_queries(ROOT, cfg)[:limit]
+    queries = args.query or load_queries(ROOT, cfg)
     if not queries:
         out(error="没有查询词：先运行 `queries --refresh`（AI 生成）或在 config.search.queries 配置")
 
     tab = connect(cfg, db)
     nav = SearchNavigator(tab, cfg)
-    all_raws = []
-    per_query = []
-    try:
-        for q in queries:
-            raws = nav.collect(q, pages=pages)
-            per_query.append({"query": q, "collected": len(raws)})
-            all_raws.extend(raws)
-            sleep_range(*s_cfg.get("query_interval", [90, 180]), "查询间隔")
-    finally:
-        nav.close()
+    all_raws, per_query = [], []
+    for q, raws in nav.collect_many(queries, pages=pages, limit=limit):
+        per_query.append({"query": q, "collected": len(raws)})
+        all_raws.extend(raws)
 
     roles = target_roles_of(profile_of())
     data = build_jobs_payload(all_raws, roles, cfg, db)

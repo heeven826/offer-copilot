@@ -79,15 +79,18 @@ class Communicator:
         except Exception:
             pass
 
-    def _pace_details(self):
-        """两次查看职位详情之间保持 30-40s（随机）节奏 —— 跨进程持久化。"""
-        need = random.uniform(*self._detail_range)
-        elapsed = time.time() - self._get_ts("last_detail_ts")
+    def _pace(self, key: str, rng, label: str = ""):
+        """跨进程节奏：距上次 < 随机区间值则等待（所有节奏的唯一实现）。"""
+        need = random.uniform(*rng)
+        elapsed = time.time() - self._get_ts(key)
         if elapsed < need:
-            wait = need - elapsed
-            logger.debug(f"详情节奏等待 {wait:.0f}s")
-            time.sleep(wait)
-        self._set_ts("last_detail_ts")
+            logger.debug(f"{label or key}节奏等待 {need - elapsed:.0f}s")
+            time.sleep(need - elapsed)
+        self._set_ts(key)
+
+    def _pace_details(self):
+        """两次查看职位详情（页面）之间 30-40s（随机）—— 跨进程持久化。"""
+        self._pace("last_detail_ts", self._detail_range, "详情")
 
     def _first_ele(self, selectors: list, timeout: int = 3):
         """按顺序尝试多个选择器，返回第一个命中的元素。
@@ -205,32 +208,70 @@ class Communicator:
         if not security_id:
             return ""
         from urllib.parse import quote as _q
-        # 接口级节奏：比页面浏览轻，但仍需间隔（新的自动化操作面）
-        lo, hi = 3, 6
+        # 接口级节奏（比页面浏览轻，但仍属自动化操作面）
+        self._pace("last_api_detail_ts", (3, 6), "详情接口")
+        url = ("https://www.zhipin.com/wapi/zpgeek/job/detail.json?securityId="
+               + _q(security_id, safe=""))
+        # 直连（带浏览器 cookie），**不导航整页**——避免页面重建与标签页停在裸 JSON；
+        # 失败时才回退到页面导航。
+        d = self._http_json(url) or (self._http_json_nav(url))
         try:
-            need = random.uniform(lo, hi)
-            elapsed = time.time() - self._get_ts("last_api_detail_ts")
-            if elapsed < need:
-                time.sleep(need - elapsed)
-        except Exception:
-            pass
-        try:
-            url = ("https://www.zhipin.com/wapi/zpgeek/job/detail.json?securityId="
-                   + _q(security_id, safe=""))
-            self.tab.get(url)
-            sleep_range(1.0, 2.0, "等待详情接口")
-            d = self.tab.json
             ji = ((d or {}).get("zpData") or {}).get("jobInfo") or {}
             jd = (ji.get("postDescription") or "").strip()
             if jd:
-                self._set_ts("last_api_detail_ts")
                 self._audit("detail", target=ji.get("encryptId", ""), outcome="ok",
                             jd_len=len(jd), via="api")
                 return jd
-            logger.warning("详情接口未返回 JD，回退页面抓取")
+            logger.warning("详情接口未返回 JD")
         except Exception as e:
-            logger.warning(f"详情接口调用失败，回退页面抓取: {e}")
+            logger.warning(f"详情接口解析失败: {e}")
         return ""
+
+    def _cookie_header(self) -> str:
+        try:
+            return "; ".join(f"{c['name']}={c['value']}" for c in self.tab.cookies()
+                             if isinstance(c, dict) and c.get("name"))
+        except Exception:
+            return ""
+
+    def _http_json(self, url: str):
+        """用浏览器 cookie 直连 JSON 接口（标准库，无新依赖、不导航）。"""
+        import json as _json
+        from urllib.request import Request, urlopen
+        try:
+            req = Request(url, headers={
+                "Cookie": self._cookie_header(),
+                "Referer": "https://www.zhipin.com/web/geek/job",
+                "User-Agent": "Mozilla/5.0",
+            })
+            with urlopen(req, timeout=10) as r:
+                return _json.loads(r.read().decode("utf-8"))
+        except Exception as e:
+            logger.debug(f"接口直连失败，回退页面导航: {e}")
+            return None
+
+    def _http_json_nav(self, url: str):
+        """回退路径：导航到 JSON 地址（会改变当前页面）。"""
+        try:
+            self.tab.get(url)
+            return self.tab.json
+        except Exception as e:
+            logger.warning(f"详情接口导航失败: {e}")
+            return None
+
+    def fetch_jd(self, job) -> tuple:
+        """取 JD 的唯一入口 → (jd, via)。via ∈ {"api","page"}。
+
+        API 优先（有 security_id），失败/缺失回退页面抓取（含 R29-1 归属校验）。
+        """
+        if getattr(job, "security_id", ""):
+            jd = self.fetch_detail_api(job.security_id)
+            if jd:
+                return jd, "api"
+        jd = self.open_detail(job)
+        if jd is False:
+            return "", "page"
+        return jd, "page"
 
     def _detail_title(self) -> str:
         for sel in SELECTORS["detail_names"]:

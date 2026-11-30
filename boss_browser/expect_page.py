@@ -9,10 +9,9 @@
 
 策略：监听接口拿数据（准、快、明文），DOM 只用于点击标签等交互。
 """
-import re
-
 from loguru import logger
 
+from .api_stream import capture_joblist, log_capture
 from .human import human_scroll, sleep_range
 from .risk import check_risk
 
@@ -68,23 +67,13 @@ class ExpectNavigator:
         return False
 
     def capture_jobs(self, timeout: int = 8) -> tuple:
-        """从监听队列取一包当前列表数据（列表刷新/点击标签都会触发该接口）。
+        """从监听队列取一包当前列表数据（解析逻辑见 api_stream，与搜索页共用）。
 
         返回 (jobList, 页号, hasMore)；超时没有新数据返回 ([], 0, False)。
         """
-        for packet in self.tab.listen.steps(timeout=timeout):
-            try:
-                zp = (packet.response.body or {}).get("zpData") or {}
-                jobs = zp.get("jobList") or []
-            except Exception:
-                continue
-            if jobs:
-                m = re.search(r"[?&]page=(\d+)", packet.url or "")
-                page_no = int(m.group(1)) if m else 1
-                logger.info(f"捕获当前列表: {len(jobs)} 个职位 "
-                            f"(第{page_no}页, hasMore={zp.get('hasMore')})")
-                return jobs, page_no, bool(zp.get("hasMore"))
-        return [], 0, False
+        jobs, page_no, has_more = capture_joblist(self.tab, timeout=timeout)
+        log_capture("当前列表", len(jobs), page_no, has_more)
+        return jobs, page_no, has_more
 
     def load_next_page(self, last_page: int) -> tuple:
         """按翻页节奏（最快5分钟一次）滚动加载下一页。

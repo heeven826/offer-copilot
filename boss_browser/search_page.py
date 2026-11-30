@@ -4,14 +4,15 @@
 - 搜索页 URL：/web/geek/job?query=<词>&city=<城市代码>&page=<页码>（page 参数有效）
 - 数据接口：POST /wapi/zpgeek/search/joblist.json，返回明文 jobList
   字段与期望页一致（salaryDesc/encryptJobId/bossName/brandName/securityId…）
-- 每页 15 条，hasMore 指示是否还有更多
 
-策略：打开搜索页并监听接口（与期望页同一套路），不解析 DOM。
+策略：打开搜索页并监听接口（共享 api_stream），不解析 DOM；
+监听生命周期按"一批查询"管理，避免每词 attach/detach。
 """
 from urllib.parse import quote
 
 from loguru import logger
 
+from .api_stream import capture_joblist, dedupe_jobs, log_capture
 from .human import sleep_range
 from .risk import check_risk
 
@@ -19,64 +20,64 @@ SEARCH_API = "/wapi/zpgeek/search/joblist.json"
 SEARCH_BASE = "https://www.zhipin.com/web/geek/job"
 
 
+def search_url(query: str, city: str, page: int = 1) -> str:
+    return f"{SEARCH_BASE}?query={quote(query)}&city={city}&page={page}"
+
+
 class SearchNavigator:
     def __init__(self, tab, cfg: dict):
         self.tab = tab
         self.cfg = cfg
-        self._listening = False
 
-    def start(self):
-        if not self._listening:
-            self.tab.listen.start(SEARCH_API)
-            self._listening = True
+    def collect_many(self, queries: list, pages: int = 1, limit: int = None):
+        """按一批查询词采集，逐条 yield (query, raws)。
 
-    def close(self):
-        if self._listening:
+        - 监听只 start/stop 一次（一批查询共用）
+        - 每个查询前 clear 队列，避免上一查询的残留包
+        - 查询之间的间隔只在"还有下一条"时等待
+        - 跨查询按 encryptJobId 去重（同一职位常被多个词搜到）
+        """
+        s = self.cfg.get("search") or {}
+        city = s.get("city", "100010000")
+        interval = s.get("query_interval", [90, 180])
+        queries = queries[:limit] if limit else queries
+        seen = set()
+        self.tab.listen.start(SEARCH_API)
+        try:
+            for i, q in enumerate(queries):
+                raws = []
+                for page in range(1, pages + 1):
+                    try:
+                        self.tab.listen.clear()
+                    except Exception:
+                        pass
+                    logger.info(f"搜索[{q}] 第{page}页")
+                    self.tab.get(search_url(q, city, page))
+                    check_risk(self.tab)
+                    jobs, _, has_more = capture_joblist(self.tab)
+                    log_capture(f"搜索[{q}]", len(jobs), page, has_more)
+                    if not jobs:
+                        break
+                    for j in jobs:
+                        jid = j.get("encryptJobId")
+                        if jid and jid not in seen:
+                            seen.add(jid)
+                            j["_source_query"] = q
+                            raws.append(j)
+                    if not has_more:
+                        break
+                logger.info(f"搜索[{q}] 新增 {len(raws)} 个职位")
+                yield q, raws
+                if i < len(queries) - 1:
+                    sleep_range(*interval, "查询间隔")
+        finally:
             try:
                 self.tab.listen.stop()
             except Exception:
                 pass
-            self._listening = False
-
-    def _capture(self, timeout: float = 8) -> tuple:
-        """取一包搜索结果 → (jobList, hasMore)。"""
-        for packet in self.tab.listen.steps(timeout=timeout):
-            try:
-                zp = (packet.response.body or {}).get("zpData") or {}
-                jobs = zp.get("jobList") or []
-                if jobs:
-                    return jobs, bool(zp.get("hasMore"))
-            except Exception:
-                continue
-        return [], False
 
     def collect(self, query: str, pages: int = 1) -> list:
-        """采集单个查询词的结果（原始 dict 列表，按 encryptJobId 去重）。"""
-        city = (self.cfg.get("search") or {}).get("city", "100010000")
-        interval = (self.cfg.get("search") or {}).get("query_interval", [90, 180])
-        self.start()
-        collected, seen = [], set()
-        try:
-            for page in range(1, pages + 1):
-                url = f"{SEARCH_BASE}?query={quote(query)}&city={city}&page={page}"
-                logger.info(f"搜索[{query}] 第{page}页")
-                self.tab.get(url)
-                check_risk(self.tab)
-                sleep_range(2.5, 4.5, "等待搜索结果")
-                jobs, has_more = self._capture()
-                if not jobs:
-                    logger.warning(f"搜索[{query}] 第{page}页未捕获到数据")
-                    break
-                for j in jobs:
-                    jid = j.get("encryptJobId")
-                    if jid and jid not in seen:
-                        seen.add(jid)
-                        j["_source_query"] = query
-                        collected.append(j)
-                if not has_more or page >= pages:
-                    break
-                sleep_range(*interval, "查询翻页间隔")
-        finally:
-            self.close()
-        logger.info(f"搜索[{query}] 共采集 {len(collected)} 个职位")
-        return collected
+        """单查询便捷入口（内部走 collect_many）。"""
+        for _, raws in self.collect_many([query], pages=pages):
+            return raws
+        return []

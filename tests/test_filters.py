@@ -72,20 +72,20 @@ class TestHardFilter(unittest.TestCase):
                           "salary_band_relax": {"enabled": True, "max_k": 100,
                                                 "when": "direction_match"}}}
         ai_job = Job(title="AI技术负责人", salary="70-100K·15薪", location="北京")
-        ok, _ = hard_filter(ai_job, cfg, roles=["AI 技术总监"])
+        ok, _ = hard_filter(ai_job, cfg, direction_hit=True)
         self.assertTrue(ok)                      # 87.5K，方向匹配 → 放宽通过
         other = Job(title="硬件研发负责人", salary="70-100K·15薪", location="北京")
-        ok2, why2 = hard_filter(other, cfg, roles=["AI 技术总监"])
+        ok2, why2 = hard_filter(other, cfg, direction_hit=False)
         self.assertFalse(ok2)                    # 方向不匹配 → 不放宽
         self.assertIn("超预期", why2)
         over = Job(title="AI 技术总监", salary="150-200K", location="北京")
-        ok3, _ = hard_filter(over, cfg, roles=["AI 技术总监"])
+        ok3, _ = hard_filter(over, cfg, direction_hit=True)
         self.assertFalse(ok3)                    # 超过放宽上限 100K 仍拦截
 
     def test_salary_relax_default_off(self):
         cfg = {"filter": {"allowed_cities": ["北京"], "salary_band_k": [30, 60]}}
         ok, _ = hard_filter(Job(title="AI技术负责人", salary="70-100K·15薪",
-                                location="北京"), cfg, roles=["AI 技术总监"])
+                                location="北京"), cfg, direction_hit=True)
         self.assertFalse(ok)                     # 未启用 → 维持原上限
 
     def test_blacklist(self):
