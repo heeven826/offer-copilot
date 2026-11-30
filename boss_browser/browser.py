@@ -5,6 +5,10 @@
 - 否则用项目内独立的 user_data_dir 启动本机 Chrome（首次需扫码登录一次，
   之后登录态持久保存在 chrome_profile/ 中）。
 """
+import os
+import socket
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -16,6 +20,37 @@ from .risk import check_risk
 ZHIPIN_HOME = "https://www.zhipin.com/"
 
 
+def _port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _chrome_path() -> str:
+    """常见 Chrome 安装路径（Windows/macOS/Linux 都尽量覆盖）。"""
+    if sys.platform == "win32":
+        bases = [os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+                 os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+                 os.environ.get("LOCALAPPDATA", "")]
+        for b in bases:
+            if b:
+                p = Path(b) / "Google" / "Chrome" / "Application" / "chrome.exe"
+                if p.exists():
+                    return str(p)
+    elif sys.platform == "darwin":
+        p = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        if p.exists():
+            return str(p)
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        from shutil import which
+        found = which(name)
+        if found:
+            return found
+    return ""
+
+
 class BossBrowser:
     def __init__(self, cfg: dict, project_root: Path):
         b = cfg.get("browser", {})
@@ -24,6 +59,36 @@ class BossBrowser:
         self.user_data_dir = (project_root / b.get("user_data_dir", "./chrome_profile")).resolve()
         self.browser = None
         self.tab = None
+
+    def _launch_detached(self) -> bool:
+        """用独立进程拉起 Chrome（R37-1：避免随父命令结束被回收）。
+
+        DrissionPage 默认把 Chrome 作为当前 Python 进程的子进程，CLI 一退出
+        Chrome 就被回收，表现为"每隔一阵就 chrome_not_running"。这里用
+        DETACHED_PROCESS / 新会话方式启动，命令结束后浏览器继续存活。
+        """
+        exe = _chrome_path()
+        if not exe:
+            logger.debug("未找到 Chrome 可执行文件，交给 DrissionPage 拉起")
+            return False
+        args = [exe,
+                f"--remote-debugging-port={self.port}",
+                f"--user-data-dir={self.user_data_dir}",
+                "--no-first-run", "--no-default-browser-check"]
+        try:
+            flags = 0
+            if sys.platform == "win32":
+                flags = (subprocess.DETACHED_PROCESS       # 0x8
+                         | subprocess.CREATE_NEW_PROCESS_GROUP)  # 0x200
+            subprocess.Popen(args, creationflags=flags, close_fds=True,
+                             stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+            logger.info(f"已用独立进程启动 Chrome (port={self.port})")
+            return True
+        except Exception as e:
+            logger.debug(f"独立进程启动 Chrome 失败，回退: {e}")
+            return False
 
     def connect(self):
         """连接/启动 Chrome，返回可用的 tab 对象。
@@ -40,8 +105,18 @@ class BossBrowser:
             except OSError:
                 raise RuntimeError(
                     f"chrome_not_running：调试端口 {self.port} 未开且 auto_launch=false。"
-                    f"请手动启动：chrome --remote-debugging-port={self.port} "
+                    f"请在**宿主终端**手动启动（不要从会被回收的子进程/沙箱里起）："
+                    f"chrome --remote-debugging-port={self.port} "
                     "--user-data-dir=./chrome_profile（然后重跑，CLI 会自动接管）")
+        # R37-1：先用**独立进程**拉起 Chrome（脱离父进程，命令结束后不被回收），
+        # 再让 DrissionPage 接管；失败才回退它自己的拉起逻辑。
+        if self.auto_launch and not _port_open(self.port):
+            if self._launch_detached():
+                for _ in range(40):                 # 最多等 20s
+                    if _port_open(self.port):
+                        break
+                    time.sleep(0.5)
+
         opts = ChromiumOptions()
         opts.set_local_port(self.port)
         opts.set_user_data_path(str(self.user_data_dir))

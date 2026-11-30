@@ -127,7 +127,8 @@ def _release_send_lock():
 def chrome_help_error(e, cfg) -> str:
     """Chrome 连不上的人话报错（端口取配置，不硬编码）。"""
     port = (cfg.get("browser") or {}).get("debug_port", 9222)
-    return ("chrome_not_running：Chrome 未运行且无法自动拉起。请手动启动：\n"
+    return ("chrome_not_running：Chrome 未运行且无法自动拉起。请在**宿主终端**手动启动"
+            "（沙箱/子进程里起的 Chrome 常随父命令结束被回收）：\n"
             f"  chrome --remote-debugging-port={port} --user-data-dir=./chrome_profile\n"
             "（然后重跑本命令，CLI 会自动接管已有实例）\n"
             f"原始错误: {type(e).__name__}: {str(e)[:120]}")

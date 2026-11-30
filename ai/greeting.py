@@ -83,6 +83,7 @@ def _style(profile: dict) -> dict:
     g = (profile or {}).get("greeting") or {}
     return {
         "honorific": g.get("honorific") or "auto",
+        "honorific_fallback": g.get("honorific_fallback") or "laoshi",
         "closing": g.get("closing") or "",
         "min_chars": int(g.get("min_chars") or 70),
         "max_chars": int(g.get("max_chars") or 90),
@@ -108,6 +109,12 @@ def _style_lines(style: dict) -> str:
         lines.append("- 称呼：以「姓+先生/女士」称呼对方（如「王女士您好」）")
     elif h == "full_name":
         lines.append("- 称呼：直接称呼对方姓名")
+    elif h == "auto":
+        fb = style.get("honorific_fallback") or "laoshi"
+        fb_text = {"laoshi": "姓+老师（如「王老师您好」）",
+                   "sir_madam": "姓+先生/女士",
+                   "full_name": "对方姓名"}.get(fb, "姓+老师")
+        lines.append(f"- 称呼：按姓名判断先生/女士；判不出时用{fb_text}，不要臆测性别")
     if style["closing"]:
         lines.append(f"- 结尾：使用「{style['closing']}」或语义相同的短句")
     return "\n".join(lines)

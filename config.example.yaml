@@ -17,7 +17,7 @@ search:
   auto_generate_queries: true   # 允许 AI 生成/迭代查询词
   daily_query_limit: 10         # 每日最多搜索几条查询（保守）
   pages_per_query: 1            # 每条查询采集几页
-  query_interval: [90, 180]     # 查询之间的随机间隔（秒）
+  query_interval: [90, 180]     # 查询之间的随机间隔（秒）；[0, 0] = 不等待（不建议）
 
 # ================= 本地硬过滤（AI 之前，零成本、确定性）=================
 filter:

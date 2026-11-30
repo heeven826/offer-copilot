@@ -75,6 +75,14 @@ class TestGreetingStyle(unittest.TestCase):
         s = _style({})
         self.assertEqual((s["min_chars"], s["max_chars"]), (70, 90))
         self.assertEqual(s["honorific"], "auto")
+        self.assertEqual(s["honorific_fallback"], "laoshi")   # R37-5
+
+    def test_honorific_fallback_laoshi(self):
+        from ai.greeting import _style_lines
+        lines = _style_lines({"max_chars": 90, "min_chars": 70, "honorific": "auto",
+                              "honorific_fallback": "laoshi", "closing": ""})
+        self.assertIn("老师", lines)
+        self.assertIn("不要臆测性别", lines)
 
 
 if __name__ == "__main__":

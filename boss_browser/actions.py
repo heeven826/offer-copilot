@@ -372,6 +372,10 @@ class Communicator:
                 if not ok_greet:
                     return fail("already_greeted_in_conv",
                                 f"{why}；如需继续沟通请用 reply；确认无误可加 --force")
+                # R37-4：查重可能翻看过其它会话，发送前再确认一次身份
+                if not self.identity_ok(job):
+                    return fail("identity_mismatch",
+                                "查重后会话已不在目标 HR 上，拒绝发送")
 
             # R24/R25：统一发送实现（Enter 优先、按钮兜底、回读校验）
             sr = self.send_and_verify(greeting_text)
@@ -595,18 +599,20 @@ class Communicator:
                 continue
         return out
 
-    def _other_conversation_has_our_message(self, job) -> bool:
-        """同一 HR 的**其它会话**里是否已有我方消息（R36：同人多岗位场景）。
+    def _scan_other_conversations(self, job) -> str:
+        """同一 HR 的**其它会话**查重 → "dup" | "clean" | "unknown"（R36/R37-4）。
 
-        只在当前会话为空时调用；扫描后恢复目标会话。
+        扫描后必须恢复目标会话；**恢复失败返回 unknown，调用方一律不发**——
+        否则当前会话会停在别人那里，后续发送就发错人。
         """
         hr = self._norm(getattr(job, "hr_name", "") or "")
         if not hr:
-            return False
+            return "unknown"
         items = self._same_hr_items(hr)
         if len(items) <= 1:
-            return False
+            return "clean"
         title_key = self._norm(getattr(job, "title", "") or "")[:6]
+        dup = False
         try:
             for it in items:
                 inner = it.ele("css:div.friend-content", timeout=0.3) or it
@@ -620,18 +626,23 @@ class Communicator:
                     continue                       # 当前目标会话，跳过
                 if self._has_our_message(max_scrolls=1):
                     logger.info(f"同 HR 的其它会话已有我方消息: {hr}")
-                    return True
+                    dup = True
+                    break
         finally:
-            # 恢复目标会话，避免后续发到刚点开的窗口
-            self.ensure_conversation_open(job, timeout=12)
-        return False
+            restored = self.ensure_conversation_open(job, timeout=12)
+        if dup:
+            return "dup"
+        return "clean" if restored else "unknown"
 
     def can_greet(self, job) -> tuple:
-        """能否对该职位打招呼 → (ok, reason)。R32/R36 的统一去重闸。"""
+        """能否对该职位打招呼 → (ok, reason)。R32/R36/R37-4 的统一去重闸。"""
         if self._has_our_message():
             return False, "当前会话已有我方消息（疑似打过招呼）"
-        if self._other_conversation_has_our_message(job):
+        state = self._scan_other_conversations(job)
+        if state == "dup":
             return False, "该 HR 的其它会话已有我方消息（疑似打过招呼）"
+        if state == "unknown":
+            return False, "无法确认目标会话已被恢复，为防发错人拒绝发送"
         return True, ""
 
     def _find_conv_by_hr(self, hr: str):

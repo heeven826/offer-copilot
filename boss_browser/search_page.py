@@ -66,9 +66,13 @@ class SearchNavigator:
                             raws.append(j)
                     if not has_more:
                         break
-                logger.info(f"搜索[{q}] 新增 {len(raws)} 个职位")
+                logger.info(f"搜索[{q}] 新增 {len(raws)} 个职位 "
+                            f"({i + 1}/{len(queries)})")
                 yield q, raws
                 if i < len(queries) - 1:
+                    # R37-3：批量采集时给出等待提示（间隔可在 config.search.query_interval 调）
+                    logger.info(f"等待 {interval[0]}~{interval[1]}s 后执行第 {i + 2}/{len(queries)} 个查询"
+                                "（config.search.query_interval 可调，[0,0] 关闭等待）")
                     sleep_range(*interval, "查询间隔")
         finally:
             try:
