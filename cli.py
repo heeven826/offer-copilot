@@ -539,6 +539,10 @@ def cmd_greet(args):
     # R25-4：HR 姓名优先取落库数据（jobs.raw_json.hr_name），避免调用方手传错人名
     stored = db.get_job(args.job_id) or {}
     hr = (getattr(args, "hr", "") or "").strip() or (stored.get("hr_name") or "")
+    if not hr:
+        # R33：可诊断的错误——缺 HR 名时直接说清楚，而不是等到 conversation_not_open
+        out(error="hr_missing: 缺少 HR 姓名，无法安全定位会话。"
+                  "先跑 `jobs` 刷新该职位（会补全 hr_name），或显式传 --hr")
     title = args.title or stored.get("title") or ""
     company = args.company or stored.get("company") or ""
 

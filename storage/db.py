@@ -90,20 +90,49 @@ class Database:
 
     # ---------- 职位档案 ----------
 
+    @staticmethod
+    def _merge_raw(old: dict, new: dict) -> dict:
+        """按字段合并 raw_json（R33）：新值为空且旧值非空时保留旧值。
+
+        防止只带 job_id/title 的调用（detail/greet）把 jobs 采集到的
+        hr_name/location/tags 等字段整体抹掉。
+        """
+        empty = ("", None, [], {}, 0)
+        out = dict(old or {})
+        for k, v in (new or {}).items():
+            if v in empty and out.get(k) not in empty:
+                continue
+            out[k] = v
+        return out
+
+    def _existing_raw(self, job_id: str) -> dict:
+        row = self.conn.execute(
+            "SELECT raw_json FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+        if not row:
+            return {}
+        try:
+            return json.loads(row["raw_json"] or "{}")
+        except Exception:
+            return {}
+
     def save_job(self, job: Job):
         """全量沉淀：所有见过的职位都入库。
 
-        R26-2：已存在行刷新元数据（title/薪资/公司/链接/raw_json——含 hr_name），
-        但**绝不覆盖 status**（去重依赖终态）。旧行缺 hr_name 时重跑 jobs 即补齐。
+        R26-2：已存在行刷新元数据；R33：raw_json **按字段合并**（空值不覆盖旧值），
+        且**绝不覆盖 status**（去重依赖终态）。
         """
+        merged = self._merge_raw(self._existing_raw(job.job_id), job.to_dict())
         self.conn.execute(
             "INSERT INTO jobs (job_id, title, salary, company, link, status, raw_json) "
             "VALUES (?,?,?,?,?,'seen',?) "
             "ON CONFLICT(job_id) DO UPDATE SET "
-            "title=excluded.title, salary=excluded.salary, company=excluded.company, "
-            "link=excluded.link, raw_json=excluded.raw_json",
+            "title=COALESCE(NULLIF(excluded.title,''), jobs.title), "
+            "salary=COALESCE(NULLIF(excluded.salary,''), jobs.salary), "
+            "company=COALESCE(NULLIF(excluded.company,''), jobs.company), "
+            "link=COALESCE(NULLIF(excluded.link,''), jobs.link), "
+            "raw_json=excluded.raw_json",
             (job.job_id, job.title, job.salary, job.company, job.link,
-             json.dumps(job.to_dict(), ensure_ascii=False)),
+             json.dumps(merged, ensure_ascii=False)),
         )
         self.conn.commit()
 
@@ -151,13 +180,19 @@ class Database:
         self.conn.commit()
 
     def update_job_desc(self, job: Job):
-        """职位描述抓取后回写档案（含 job_desc 的完整数据）；行可能不存在，upsert。"""
+        """职位描述抓取后回写档案；R33：raw_json 按字段合并，不抹掉已有字段。"""
+        merged = self._merge_raw(self._existing_raw(job.job_id), job.to_dict())
         self.conn.execute(
             "INSERT INTO jobs (job_id, title, salary, company, link, raw_json) "
             "VALUES (?,?,?,?,?,?) "
-            "ON CONFLICT(job_id) DO UPDATE SET raw_json=excluded.raw_json",
+            "ON CONFLICT(job_id) DO UPDATE SET "
+            "title=COALESCE(NULLIF(excluded.title,''), jobs.title), "
+            "salary=COALESCE(NULLIF(excluded.salary,''), jobs.salary), "
+            "company=COALESCE(NULLIF(excluded.company,''), jobs.company), "
+            "link=COALESCE(NULLIF(excluded.link,''), jobs.link), "
+            "raw_json=excluded.raw_json",
             (job.job_id, job.title, job.salary, job.company, job.link,
-             json.dumps(job.to_dict(), ensure_ascii=False)))
+             json.dumps(merged, ensure_ascii=False)))
         self.conn.commit()
 
     # ---------- 投递记录 ----------

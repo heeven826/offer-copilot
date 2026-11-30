@@ -54,6 +54,28 @@ class TestDedupFallback(unittest.TestCase):
         self.db.save_job(Job(job_id=jid, title="X"))
         self.assertTrue(self.db.is_done(jid))
 
+    def test_partial_write_preserves_hr_name(self):
+        """R33：detail/greet 用只带 title 的 Job 回写，不得抹掉 hr_name。"""
+        jid = "hrkeep001"
+        self.db.save_job(Job(job_id=jid, title="AI 负责人", hr_name="王先生",
+                             location="北京"))
+        # 模拟 cmd_detail / cmd_greet 的写库（只带 title）
+        self.db.save_job(Job(job_id=jid, title="AI 负责人"))
+        self.assertEqual(self.db.get_job(jid).get("hr_name"), "王先生")
+        j = Job(job_id=jid, title="AI 负责人")
+        j.job_desc = "JD 内容"
+        self.db.update_job_desc(j)
+        row = self.db.get_job(jid)
+        self.assertEqual(row.get("hr_name"), "王先生")     # 仍保留
+        self.assertEqual(row.get("location"), "北京")
+        self.assertIn("JD 内容", row.get("job_desc", ""))
+
+    def test_merge_prefers_new_non_empty(self):
+        jid = "merge001"
+        self.db.save_job(Job(job_id=jid, title="旧标题", hr_name="王先生"))
+        self.db.save_job(Job(job_id=jid, title="新标题"))
+        self.assertEqual(self.db.get_job(jid).get("title"), "新标题")
+
     def test_eval_does_not_break_dedup(self):
         """R17-1 回归：已 greet 的职位再 eval（save_job 路径）不得降级 jobs.status。
 
