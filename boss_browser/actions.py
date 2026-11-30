@@ -196,6 +196,42 @@ class Communicator:
                     jd_len=len(jd), via=via)
         return jd
 
+    def fetch_detail_api(self, security_id: str) -> str:
+        """通过详情接口直接取 JD（R34，实测 2026-11-30）。
+
+        GET /wapi/zpgeek/job/detail.json?securityId=... → zpData.jobInfo.postDescription
+        优点：毫秒级、字段准确、**没有串页风险**（R29-1 从构造上消失）。
+        """
+        if not security_id:
+            return ""
+        from urllib.parse import quote as _q
+        # 接口级节奏：比页面浏览轻，但仍需间隔（新的自动化操作面）
+        lo, hi = 3, 6
+        try:
+            need = random.uniform(lo, hi)
+            elapsed = time.time() - self._get_ts("last_api_detail_ts")
+            if elapsed < need:
+                time.sleep(need - elapsed)
+        except Exception:
+            pass
+        try:
+            url = ("https://www.zhipin.com/wapi/zpgeek/job/detail.json?securityId="
+                   + _q(security_id, safe=""))
+            self.tab.get(url)
+            sleep_range(1.0, 2.0, "等待详情接口")
+            d = self.tab.json
+            ji = ((d or {}).get("zpData") or {}).get("jobInfo") or {}
+            jd = (ji.get("postDescription") or "").strip()
+            if jd:
+                self._set_ts("last_api_detail_ts")
+                self._audit("detail", target=ji.get("encryptId", ""), outcome="ok",
+                            jd_len=len(jd), via="api")
+                return jd
+            logger.warning("详情接口未返回 JD，回退页面抓取")
+        except Exception as e:
+            logger.warning(f"详情接口调用失败，回退页面抓取: {e}")
+        return ""
+
     def _detail_title(self) -> str:
         for sel in SELECTORS["detail_names"]:
             try:

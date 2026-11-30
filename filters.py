@@ -141,8 +141,11 @@ def effective_monthly(lo: float, months: int) -> float:
     return lo * months / 12.0
 
 
-def hard_filter(job, cfg: dict):
-    """返回 (是否通过, 拒绝原因)。通过=True 继续后续 AI 评估。"""
+def hard_filter(job, cfg: dict, roles: list = None):
+    """返回 (是否通过, 拒绝原因)。通过=True 继续后续 AI 评估。
+
+    roles: 画像目标方向（用于 salary_band_relax 的"方向匹配"判定）。
+    """
     f = cfg.get("filter", {})
     text = " ".join(filter(None, [job.title, *job.tags]))
     text_lower = text.lower()
@@ -167,7 +170,20 @@ def hard_filter(job, cfg: dict):
             if eff < band[0]:
                 return False, f"薪资低于下限（{job.salary} = 折算{eff:.0f}K/月）"
             if band[1] is not None and eff > band[1]:
-                return False, f"薪资超预期（{job.salary} = 折算{eff:.0f}K/月）"
+                # 用户可选的放宽规则：方向匹配的岗位允许到更高上限（不写死，默认关闭）
+                relax = f.get("salary_band_relax") or {}
+                relaxed = False
+                if relax.get("enabled"):
+                    max_k = relax.get("max_k")
+                    if max_k is None or eff <= max_k:
+                        if (relax.get("when") or "direction_match") == "direction_match":
+                            sig = direction_signal(job.title or "")
+                            hit = direction_match(sig, roles) if roles else sig
+                            relaxed = bool(hit)
+                        else:
+                            relaxed = True
+                if not relaxed:
+                    return False, f"薪资超预期（{job.salary} = 折算{eff:.0f}K/月）"
 
     # 3. 黑名单关键词
     bl = f.get("blacklist_keywords") or []

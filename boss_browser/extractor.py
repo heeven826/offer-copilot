@@ -49,6 +49,8 @@ class Extractor:
             education=raw.get("jobDegree", ""),
             link=f"https://www.zhipin.com/job_detail/{raw.get('encryptJobId', '')}.html",
             raw_text=raw.get("jobName", ""),
+            security_id=raw.get("securityId", ""),        # R34：详情接口凭证
+            source_query=raw.get("_source_query", ""),    # 搜索来源（查询效果统计）
         )
 
     # ---------- 列表页 ----------

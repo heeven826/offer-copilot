@@ -10,8 +10,14 @@ browser:
 
 # ================= 职位来源 =================
 search:
-  source: "expect"              # expect=期望职位推荐页（默认，用你在平台配置的期望）
+  source: "expect"              # expect=期望职位推荐页 / auto=AI自动搜索+评估+打招呼（REQ-04）
   expect_pages: 2               # 每个期望标签最多翻几页（当前页处理完且无新打招呼时自动翻页）
+  # ----- 关键词搜索（source=auto 或 cli.py search-jobs 使用）-----
+  queries: []                   # 手动查询词；留空则用 data/queries.json（cli.py queries --refresh 生成）
+  auto_generate_queries: true   # 允许 AI 生成/迭代查询词
+  daily_query_limit: 10         # 每日最多搜索几条查询（保守）
+  pages_per_query: 1            # 每条查询采集几页
+  query_interval: [90, 180]     # 查询之间的随机间隔（秒）
 
 # ================= 本地硬过滤（AI 之前，零成本、确定性）=================
 filter:
@@ -20,6 +26,11 @@ filter:
   #   "35-60K·16薪" → 47K/月；"50-90K·14薪" → 58K/月
   # 上限设 null = 不限高。上限是"刻意收紧的召回过滤"——想减少高薪错配再设具体值
   salary_band_k: [25, null]
+  # 放宽规则（默认关闭，由用户决定是否启用）：方向匹配的岗位允许更高薪资上限
+  salary_band_relax:
+    enabled: false
+    max_k: 100                  # 放宽后的上限（折算月薪）
+    when: direction_match       # 仅当标题命中画像方向时生效
   blacklist_keywords: []        # 命中即跳过，如 ["外包", "驻场", "兼职"]
 
 # ================= AI（仅自主模式 run 需要；agent 模式无需）=================

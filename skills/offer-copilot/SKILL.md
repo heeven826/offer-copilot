@@ -52,6 +52,8 @@ Windows 用户也可以直接用 `boss.bat <子命令>`（自动调用 .venv）�
 | `health` | **账号健康**（REQ-10）：今日操作一屏回看 + 预警线（发送失败率/风控频率）+ 质量哨兵（JD抓取率/打分周漂移/截断率）。healthy 退出码 0；warning 退出码 1 且 warnings 数组给原因与建议 | 只读 |
 | `status` | 登录态/期望职位/配额/配置/**目标方向一致性** | 只读 |
 | `jobs [--all-tabs]` | 职位列表（含硬过滤/方向信号/去重标注）。**默认只抓当前标签第 1 页（约池子 1/6），输出 `scope` 字段明示范围**；`--all-tabs` 枚举全部期望标签。同一标签重复执行返回同一批，不会轮换 | 只读 |
+| `search-jobs [--query 词] [--pages N] [--limit N]` | **关键词搜索采集**（REQ-04）：只采集+过滤+落库，**不发送任何消息**。缺省用查询词库，受每日查询上限约束 | 只读 |
+| `queries [--refresh]` | 查询词管理：查看 / 让 AI 按画像重新生成（存 data/queries.json） | 只读 |
 | `detail <job_id> --title 职位名` | 打开详情抓职位描述(JD) | 30-40s 查看间隔 |
 | `eval <job_id> --score N --verdict pass\|reject [--title T] [--company C]` | **精评结果独立落库（必用）**：每次精评完成后无论投不投都记录——打分哨兵/复审闸门的完整数据源（只记 greet 会漏掉被拒样本，哨兵只剩幸存者） | 只读库写入 |
 | `greet <job_id> --msg "…" \| --msg-file f.txt --score N [--title T] [--company C] [--hr 姓名] [--force]` | 发送打招呼（Enter 优先+回读校验+身份校验+会话去重）；**对决定打招呼的职位必须带 --score**（加权分0-10）。`--hr` 缺省从 jobs 落库读取。**只有 verified=true 才算投递成功**。`--force` 跳过"会话已有我方消息"检查——仅在确认对方没收到过时使用 | 60-70s 间隔(自动等待)、每日上限、去重、≤300字符 |
@@ -99,6 +101,16 @@ Windows 用户也可以直接用 `boss.bat <子命令>`（自动调用 .venv）�
 ```
 
 一次投递量建议：5-10 条（除非用户明确要更多）。每条 greet 之间 CLI 会自动等 60-70s，属正常耗时。
+
+## 2.5 关键词搜索（第二水源，可选）
+
+推荐流会收敛、样本有限。需要扩大评估面时：
+1. `queries` 查看当前查询词；没有就 `queries --refresh` 让 AI 按画像生成
+2. `search-jobs --query "AI技术总监"`（或直接 `search-jobs` 用查询词库）→ 只采集不发送
+3. 对返回的 `filter_ok=true` 且 `processed=false` 的职位，继续走 §2 的 ③-⑤
+
+预算（默认保守，config.search 可调）：每日 ≤10 条查询、每条 1 页、查询间隔 90-180s。
+薪资上限放宽规则由用户在 `config.filter.salary_band_relax` 自行决定，**不要替用户假设**。
 
 ## 3. 打分标准（初筛和精评都用，精评有 JD 更准）
 

@@ -21,6 +21,8 @@ class Job:
     job_desc: str = ""          # 职位描述全文（详情页提取）
     link: str = ""              # 职位链接
     raw_text: str = ""          # 卡片原始文本（字段联调阶段分析用）
+    security_id: str = ""       # 详情接口凭证（R34：可直接取 JD，免开页面）
+    source_query: str = ""      # 来源查询词（搜索采集时记录，用于查询效果统计）
 
     def brief(self) -> str:
         return f"{self.title} | {self.salary} | {self.company}"

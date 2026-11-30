@@ -85,7 +85,8 @@ def process_job(job: Job, ctx: dict) -> str:
         return "seen"
 
     # 硬规则前置（城市/薪资下限/黑名单 —— 零成本、确定性拦截）
-    ok, why = hard_filter(job, ctx["cfg"])
+    ok, why = hard_filter(job, ctx["cfg"],
+                          roles=(ctx.get("profile") or {}).get("target_roles"))
     if not ok:
         logger.info(f"硬规则拦截: {why}")
         ctx["db"].mark_job(job.job_id, "skipped")
@@ -131,13 +132,19 @@ def process_job(job: Job, ctx: dict) -> str:
     if not ctx["cap"].allow():
         raise StopRun("达到每日上限")
 
-    # ---- 打开详情：抓 JD（精评依据 + 话术语言 + 沉淀档案）----
-    jd = ctx["comm"].open_detail(job)
-    if jd is False:
-        ctx["db"].mark_job(job.job_id, "failed")
-        ctx["db"].record(Application(job.job_id, job.title, job.company, status="failed",
-                                     score=jr.score, reason="未找到职位卡片"))
-        return "failed"
+    # ---- 抓 JD：有 securityId 走接口（毫秒级、无串页），否则回退页面 ----
+    used_api = False
+    jd = ""
+    if getattr(job, "security_id", ""):
+        jd = ctx["comm"].fetch_detail_api(job.security_id)
+        used_api = bool(jd)
+    if not jd:
+        jd = ctx["comm"].open_detail(job)
+        if jd is False:
+            ctx["db"].mark_job(job.job_id, "failed")
+            ctx["db"].record(Application(job.job_id, job.title, job.company, status="failed",
+                                         score=jr.score, reason="未找到职位卡片"))
+            return "failed"
     if jd:
         job.job_desc = jd
         ctx["db"].update_job_desc(job)
@@ -161,7 +168,8 @@ def process_job(job: Job, ctx: dict) -> str:
     # ---- 生成话术（JD 英文 → 英文话术）并发送 ----
     greeting = generate_greeting(job, ctx["profile"], fallback)
 
-    res = ctx["comm"].greet(greeting, job=job, detail_open=True)
+    # 用接口取过 JD 时页面未打开 → detail_open=False 让 greet 自己打开详情页
+    res = ctx["comm"].greet(greeting, job=job, detail_open=not used_api)
     if not res.get("ok") or not res.get("verified"):   # R25-2：未验证=失败，不落 greeted
         ctx["db"].mark_job(job.job_id, "failed")
         ctx["db"].record(Application(job.job_id, job.title, job.company, status="failed",
@@ -280,6 +288,33 @@ def run_probe(en: ExpectNavigator, ctx: dict):
 
 # ---------------- 职位来源：关键词搜索（后续支持） ----------------
 
+def run_auto_source_mode(ctx: dict):
+    """REQ-04：AI 自动搜索 → 评估 → 打招呼。
+
+    查询词来自 data/queries.json（cli.py queries --refresh 生成）或 config；
+    受 daily_query_limit / pages_per_query / query_interval 约束（保守预算）。
+    """
+    from ai.queries import load_queries
+    from boss_browser.search_page import SearchNavigator
+
+    cfg = ctx["cfg"]
+    s = cfg.get("search") or {}
+    queries = load_queries(PROJECT_ROOT, cfg)[: int(s.get("daily_query_limit", 10))]
+    if not queries:
+        logger.warning("没有查询词：先运行 `cli.py queries --refresh` 或配置 search.queries")
+        return
+    pages = int(s.get("pages_per_query", 1))
+    nav = SearchNavigator(ctx["tab"], cfg)
+    try:
+        for q in queries:
+            raws = nav.collect(q, pages=pages)
+            for raw in raws:
+                process_job(ctx["extractor"].parse_api_job(raw), ctx)
+            sleep_range(*s.get("query_interval", [90, 180]), "查询间隔")
+    finally:
+        nav.close()
+
+
 def run_keyword_mode(ctx: dict):
     from boss_browser.navigator import JobListNavigator
     nav = JobListNavigator(ctx["tab"], ctx["cfg"])
@@ -331,7 +366,10 @@ def run(args):
     }
 
     try:
-        if cfg["search"].get("source", "expect") == "expect":
+        source = cfg["search"].get("source", "expect")
+        if source == "auto":
+            run_auto_source_mode(ctx)
+        elif source == "expect":
             run_expect_mode(ctx)
         else:
             run_keyword_mode(ctx)

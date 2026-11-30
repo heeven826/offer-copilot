@@ -54,6 +54,7 @@ load_dotenv(ROOT / ".env")
 from boss_browser.actions import Communicator, SELECTORS as ACT_SELECTORS
 from boss_browser.browser import BossBrowser
 from boss_browser.expect_page import ExpectNavigator
+from boss_browser.human import sleep_range
 from boss_browser.inbox import InboxProcessor
 from filters import (hard_filter, parse_salary, effective_monthly,
                      compute_alignment, direction_signal, direction_match)
@@ -378,6 +379,8 @@ def build_jobs_payload(raws: list, roles: list, cfg: dict, db) -> list:
                     raw.get("brandScaleName"), raw.get("brandStageName"),
                     raw.get("brandIndustry")])),
                 hr_name=raw.get("bossName", ""), hr_title=raw.get("bossTitle", ""),
+                security_id=raw.get("securityId", ""),
+                source_query=raw.get("_source_query", ""),
                 tags=raw.get("skills") or [], welfare=raw.get("welfareList") or [],
                 location=" ".join(filter(None, [
                     raw.get("cityName"), raw.get("areaDistrict"),
@@ -386,7 +389,7 @@ def build_jobs_payload(raws: list, roles: list, cfg: dict, db) -> list:
                 education=raw.get("jobDegree", ""),
                 link=f"https://www.zhipin.com/job_detail/{raw.get('encryptJobId','')}.html")
         db.save_job(j)          # 全量落库（archive/去重依赖；status 默认 seen，不覆盖已有终态）
-        ok, why = hard_filter(j, cfg)
+        ok, why = hard_filter(j, cfg, roles=roles)
         # R9-1：标题与平台标签拆两路——标签普遍偏乐观（Java岗也带AI标签），
         # direction_match 只认标题命中，标签仅作辅助信号
         sig_title = direction_signal(raw.get("jobName", ""))
@@ -459,16 +462,88 @@ def cmd_detail(args):
     db = open_db(args)
     tab = connect(cfg, db)
     comm = Communicator(tab, cfg, db)
-    job = Job(job_id=args.job_id, title=args.title or "", company=args.company or "")
-    jd = comm.open_detail(job)      # 内部自带 30-40s 跨进程节奏
-    if jd is False:
-        out(error="job_id_invalid")
-    db.save_job(job)                # 先确保 jobs 行存在（title/company 落库，archive 可检索）
+    stored = db.get_job(args.job_id) or {}
+    job = Job(job_id=args.job_id,
+              title=args.title or stored.get("title") or "",
+              company=args.company or stored.get("company") or "",
+              security_id=stored.get("security_id") or "")
+    via = "api"
+    jd = comm.fetch_detail_api(job.security_id) if job.security_id else ""
+    if not jd:
+        # 无 securityId（存量职位）或接口失败 → 回退页面抓取
+        via = "page"
+        jd = comm.open_detail(job)      # 内部自带 30-40s 跨进程节奏
+        if jd is False:
+            out(error="job_id_invalid")
+    db.save_job(job)
     if jd:                          # JD 回写档案库（沉淀）
         job.job_desc = jd
         db.update_job_desc(job)
-    out({"job_id": args.job_id, "job_desc": jd,
+    out({"job_id": args.job_id, "job_desc": jd, "via": via,
          "link": f"https://www.zhipin.com/job_detail/{args.job_id}.html"})
+
+
+def cmd_queries(args):
+    """查询词管理（REQ-04）：--list 查看 / --refresh 让 AI 重新生成。"""
+    cfg = load_cfg()
+    from ai.queries import generate_queries, load_queries, save_queries
+    current = load_queries(ROOT, cfg)
+    if args.refresh:
+        profile = profile_of()
+        if not profile:
+            out(error="profile.yaml 不存在或为空——AI 生成查询词需要画像")
+        new = generate_queries(profile, current)
+        if not new:
+            out(error="AI 生成失败（检查 .env 的 AI key），现有查询词未改动")
+        save_queries(ROOT, new, {"generated_by": "ai"})
+        out({"queries": new, "count": len(new), "updated": True})
+    out({"queries": current, "count": len(current),
+         "hint": "用 --refresh 让 AI 根据画像重新生成" if not current else ""})
+
+
+def cmd_search_jobs(args):
+    """关键词搜索采集（REQ-04）：只采集+过滤+落库，不发送任何消息。
+
+    默认使用 data/queries.json（或 config.search.queries）中的查询词，
+    受 daily_query_limit 限制；也可用 --query 指定单次查询。
+    """
+    from boss_browser.search_page import SearchNavigator
+    from ai.queries import load_queries
+
+    cfg = load_cfg()
+    db = open_db(args)
+    s_cfg = cfg.get("search") or {}
+    limit = args.limit or s_cfg.get("daily_query_limit", 10)
+    pages = args.pages or s_cfg.get("pages_per_query", 1)
+
+    if args.query:
+        queries = args.query
+    else:
+        queries = load_queries(ROOT, cfg)[:limit]
+    if not queries:
+        out(error="没有查询词：先运行 `queries --refresh`（AI 生成）或在 config.search.queries 配置")
+
+    tab = connect(cfg, db)
+    nav = SearchNavigator(tab, cfg)
+    all_raws = []
+    per_query = []
+    try:
+        for q in queries:
+            raws = nav.collect(q, pages=pages)
+            per_query.append({"query": q, "collected": len(raws)})
+            all_raws.extend(raws)
+            sleep_range(*s_cfg.get("query_interval", [90, 180]), "查询间隔")
+    finally:
+        nav.close()
+
+    roles = target_roles_of(profile_of())
+    data = build_jobs_payload(all_raws, roles, cfg, db)
+    db.audit("search", outcome="ok", queries=len(queries),
+             collected=len(all_raws), passed=sum(1 for d in data if d["filter_ok"]))
+    out({"queries": per_query, "count": len(data),
+         "filter_ok": sum(1 for d in data if d["filter_ok"]),
+         "new": sum(1 for d in data if not d["processed"]),
+         "jobs": data})
 
 
 def cmd_eval(args):
@@ -762,6 +837,13 @@ def main():
 
     sub.add_parser("doctor", help="环境自检：登录/期望标签/关键选择器逐项体检")
     sub.add_parser("health", help="账号健康：今日操作回看+预警线+质量哨兵（REQ-10）")
+    sq = sub.add_parser("search-jobs", help="关键词搜索采集（REQ-04，只采集不发送）")
+    sq.add_argument("--query", action="append", default=[],
+                    help="指定查询词（可重复）；缺省用 queries.json / config.search.queries")
+    sq.add_argument("--pages", type=int, default=0, help="每个查询采集几页（默认 config）")
+    sq.add_argument("--limit", type=int, default=0, help="本次最多用几个查询词")
+    qp = sub.add_parser("queries", help="查询词管理：--list 查看 / --refresh AI 重新生成")
+    qp.add_argument("--refresh", action="store_true")
     e = sub.add_parser("eval", help="精评结果落库（R16-1：独立于greet，含被拒样本）")
     e.add_argument("job_id")
     e.add_argument("--score", type=float, required=True)
@@ -838,7 +920,7 @@ def main():
         _OUT_FILE = str(Path(_OUT_FILE).absolute())
 
     {"doctor": cmd_doctor, "health": cmd_health, "status": cmd_status, "jobs": cmd_jobs,
-     "eval": cmd_eval,
+     "eval": cmd_eval, "search-jobs": cmd_search_jobs, "queries": cmd_queries,
      "detail": cmd_detail, "greet": cmd_greet, "inbox": cmd_inbox,
      "reply": cmd_reply, "resume": cmd_resume, "archive": cmd_archive,
      "setup": cmd_setup, "star": cmd_star, "run": cmd_run}[args.cmd](args)
